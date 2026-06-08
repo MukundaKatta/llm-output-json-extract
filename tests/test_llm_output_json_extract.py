@@ -1,6 +1,6 @@
 """Tests for llm-output-json-extract."""
-import pytest
-from llm_output_json_extract import extract, extract_all, extract_value, ExtractResult
+
+from llm_output_json_extract import extract, extract_all, extract_value
 
 
 def test_extract_json_fence():
@@ -26,7 +26,7 @@ def test_extract_balanced_scan_object():
 
 
 def test_extract_balanced_scan_array():
-    text = 'Items: [1, 2, 3] listed above.'
+    text = "Items: [1, 2, 3] listed above."
     result = extract(text, strategies=["balanced_scan"])
     assert result.success is True
     assert result.value == [1, 2, 3]
@@ -109,3 +109,64 @@ def test_extract_fence_case_insensitive():
     text = '```JSON\n{"k": "v"}\n```'
     result = extract(text, strategies=["fence_json"])
     assert result.success is True
+
+
+def test_balanced_scan_skips_invalid_leading_block():
+    # Prose with a non-JSON brace block before the real payload must not block it.
+    text = 'Consider the set {a, b}; the answer is {"real": true}.'
+    result = extract(text, strategies=["balanced_scan"])
+    assert result.success is True
+    assert result.value == {"real": True}
+
+
+def test_extract_falls_through_to_later_valid_object():
+    text = 'bad {x: 1} good {"y": 2}'
+    result = extract(text, strategies=["balanced_scan"])
+    assert result.success is True
+    assert result.value == {"y": 2}
+
+
+def test_extract_braces_inside_string_value():
+    # A close brace inside a JSON string must not end the block early.
+    text = 'Result: {"a": "}", "b": 2} done.'
+    result = extract(text, strategies=["balanced_scan"])
+    assert result.success is True
+    assert result.value == {"a": "}", "b": 2}
+
+
+def test_extract_escaped_quote_in_string():
+    text = r'{"msg": "she said \"hi\" and } stuff"}'
+    result = extract(text, strategies=["balanced_scan"])
+    assert result.success is True
+    assert result.value == {"msg": 'she said "hi" and } stuff'}
+
+
+def test_extract_picks_earliest_valid_block_across_kinds():
+    # An array appears before a (broken) object; the array should win.
+    text = "List [1, 2, 3] then a broken {oops"
+    result = extract(text, strategies=["balanced_scan"])
+    assert result.success is True
+    assert result.value == [1, 2, 3]
+
+
+def test_extract_all_exact_count():
+    text = 'First: {"a":1} then {"b":2}'
+    results = extract_all(text)
+    assert [r.value for r in results] == [{"a": 1}, {"b": 2}]
+
+
+def test_extract_all_skips_nested_blocks():
+    # The nested array must not be reported as a separate top-level result.
+    text = '{"outer": [1, 2, {"deep": 3}]} tail {"z": 9}'
+    results = extract_all(text)
+    assert [r.value for r in results] == [
+        {"outer": [1, 2, {"deep": 3}]},
+        {"z": 9},
+    ]
+
+
+def test_extract_all_array_of_objects_is_single_result():
+    text = '[ {"x": 1}, {"y": 2} ]'
+    results = extract_all(text)
+    assert len(results) == 1
+    assert results[0].value == [{"x": 1}, {"y": 2}]
